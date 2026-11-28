@@ -7,10 +7,11 @@ from PySide6.QtCore import Qt, QSize, QSettings, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QStackedWidget, QLineEdit, QComboBox, QFileDialog,
-    QProgressBar, QPlainTextEdit, QMessageBox, QScrollArea, QSizePolicy)
+    QProgressBar, QPlainTextEdit, QMessageBox, QScrollArea, QSizePolicy,
+    QListWidget, QListWidgetItem, QAbstractItemView)
 from engine import FORMATS, IMAGES, tool
 from workers import Task, validate_url
-from icons import set_button_icon, refresh_button_icons, IconStyle
+from icons import set_button_icon, refresh_button_icons, IconStyle, app_icon
 from icons import IconComboBox as QComboBox
 
 DARK = dict(bg='#1c1c1e', side='#242426', card='#2c2c2e', hover='#3a3a3c', text='#f5f5f7',
@@ -38,9 +39,10 @@ def button(text, fn, role=''):
 
 class DropButton(QPushButton):
     file_selected = Signal(str)
+    files_selected = Signal(list)
 
     def __init__(self):
-        super().__init__('انتخاب فایل یا کشیدن و رها کردن در این قسمت\nویدیو، صدا یا تصویر • پشتیبانی از HEIC')
+        super().__init__('انتخاب یک یا چند فایل یا کشیدن و رها کردن در این قسمت\nویدیو، صدا یا تصویر • پشتیبانی از HEIC')
         self.setObjectName('drop')
         self.setMinimumHeight(116)
         self.setAcceptDrops(True)
@@ -48,20 +50,23 @@ class DropButton(QPushButton):
         self.clicked.connect(self.browse)
 
     def browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'انتخاب فایل')
-        if path:
-            self.file_selected.emit(path)
+        paths, _ = QFileDialog.getOpenFileNames(self, 'انتخاب فایل‌ها؛ برای انتخاب چندتایی Ctrl یا Shift را نگه دارید')
+        if paths:
+            self.files_selected.emit(paths)
+            if len(paths) == 1: self.file_selected.emit(paths[0])
 
     def dragEnterEvent(self, e):
         urls = e.mimeData().urls()
-        if self.isEnabled() and len(urls) == 1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).is_file():
+        if self.isEnabled() and urls and all(url.isLocalFile() and Path(url.toLocalFile()).is_file() for url in urls):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
         if self.isEnabled():
             urls = e.mimeData().urls()
-            if len(urls) == 1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).is_file():
-                self.file_selected.emit(urls[0].toLocalFile())
+            if urls and all(url.isLocalFile() and Path(url.toLocalFile()).is_file() for url in urls):
+                paths = [url.toLocalFile() for url in urls]
+                self.files_selected.emit(paths)
+                if len(paths) == 1: self.file_selected.emit(paths[0])
                 e.acceptProposedAction()
 
 
@@ -72,6 +77,8 @@ class ToolPage(QWidget):
         self.task = None
         self.output = None
         self.source = None
+        self.sources = []
+        self.batch_results = None
         self.inputs = []
         self.custom_folder = window.settings.value('converter_folder', '') if kind == 'convert' else ''
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -86,12 +93,22 @@ class ToolPage(QWidget):
         form = QFrame(); form.setObjectName('panel')
         formbox = QVBoxLayout(form); formbox.setContentsMargins(24, 22, 24, 22); formbox.setSpacing(12)
         if kind == 'convert':
-            formbox.addWidget(label('۱. فایل ورودی', 'section'))
-            self.pick = DropButton(); self.pick.file_selected.connect(self.set_source)
+            formbox.addWidget(label('۱. فایل‌های ورودی', 'section'))
+            self.pick = DropButton(); self.pick.files_selected.connect(self.set_sources)
             formbox.addWidget(self.pick); self.inputs.append(self.pick)
             self.source_info = label('هنوز فایلی انتخاب نشده', 'muted')
             self.source_info.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
             formbox.addWidget(self.source_info)
+            selection = QHBoxLayout()
+            self.add_files = button('افزودن فایل‌ها', self.browse_more)
+            self.clear_files = button('پاک کردن فهرست', lambda: self.set_sources([]))
+            selection.addWidget(self.add_files); selection.addWidget(self.clear_files); selection.addStretch()
+            formbox.addLayout(selection); self.inputs.extend([self.add_files, self.clear_files])
+            self.file_list = QListWidget(); self.file_list.setMaximumHeight(150)
+            self.file_list.setUniformItemSizes(True)
+            self.file_list.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+            self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+            self.file_list.hide(); formbox.addWidget(self.file_list)
             formbox.addWidget(label('۲. فرمت خروجی', 'section'))
             self.format = QComboBox(); self.format.addItems(FORMATS)
             self.format.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
@@ -165,6 +182,10 @@ class ToolPage(QWidget):
             set_button_icon(self.update, 'refresh')
         else:
             set_button_icon(self.pick, 'upload'); set_button_icon(self.reset, 'refresh')
+            set_button_icon(self.add_files, 'file'); set_button_icon(self.clear_files, 'close')
+            self.batch_errors = QPlainTextEdit(); self.batch_errors.setReadOnly(True)
+            self.batch_errors.setMaximumHeight(120); self.batch_errors.setMaximumBlockCount(500)
+            self.batch_errors.hide(); box.addWidget(self.batch_errors)
         for control, glyph in ((self.browse, 'folder'), (self.open_button, 'folder'),
                                (self.open_file_button, 'file'), (self.cancel_button, 'close'),
                                (self.start_button, kind)):
@@ -179,14 +200,43 @@ class ToolPage(QWidget):
         self.hint.setText('تصویر اصلی HEIC به‌صورت کامل خوانده می‌شود؛ برای ویدیو، فریم اول ذخیره می‌شود.' if fmt in IMAGES else 'استخراج صدای فایل ورودی' if fmt in {'MP3','WAV','FLAC'} else 'خروجی ویدیو با ابعاد اصلی و کیفیت متعادل')
 
     def set_source(self, path):
-        if self.is_busy() or not Path(path).is_file():
-            return
-        self.source = Path(path).resolve()
-        self.pick.setText(self.source.name + '\nبرای تغییر فایل کلیک کنید')
-        self.pick.setToolTip(str(self.source))
-        self.source_info.setText(self.source.suffix.upper().lstrip('.') + '  •  ' + f'{self.source.stat().st_size / 1048576:.1f} MB')
-        if not self.custom_folder:
-            self.folder.setText(str(self.source.parent))
+        self.set_sources([path])
+
+    def browse_more(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, 'افزودن فایل‌ها')
+        if paths: self.set_sources(paths, append=True)
+
+    def set_sources(self, paths, append=False):
+        if self.is_busy(): return
+        selected = list(self.sources) if append else []
+        seen = set(selected)
+        for value in paths:
+            path = Path(value).resolve()
+            if path.is_file() and path not in seen:
+                selected.append(path); seen.add(path)
+        self.sources = selected
+        self.source = selected[0] if selected else None
+        self.file_list.clear()
+        for path in selected:
+            item = QListWidgetItem(path.name + ' — آماده')
+            item.setToolTip(str(path)); self.file_list.addItem(item)
+        self.file_list.setVisible(bool(selected))
+        count = len(selected)
+        self.pick.setText((self.source.name if count == 1 else f'{count} فایل انتخاب شده') +
+                         '\nبرای تغییر انتخاب کلیک کنید' if count else
+                         'انتخاب یک یا چند فایل یا کشیدن و رها کردن در این قسمت\nویدیو، صدا یا تصویر • پشتیبانی از HEIC')
+        self.pick.setToolTip(str(self.source) if count == 1 else f'{count} فایل')
+        self.source_info.setText(f'{count} فایل انتخاب شده' if count else 'هنوز فایلی انتخاب نشده')
+        if selected and all(p.suffix.lower() in {'.heic','.heif','.hif'} for p in selected) and self.format.currentText() not in IMAGES:
+            self.format.setCurrentText('JPG')
+        self.update_auto_folder()
+        self.start_button.setText(f'تبدیل {count} فایل' if count > 1 else 'شروع تبدیل')
+
+    def update_auto_folder(self):
+        if self.kind != 'convert' or self.custom_folder: return
+        parents = {p.parent for p in self.sources}
+        self.folder.setText(str(next(iter(parents))) if len(parents) == 1 else '')
+        self.folder.setPlaceholderText('در پوشهٔ هر فایل ورودی ذخیره شود')
 
     def choose_folder(self):
         value = QFileDialog.getExistingDirectory(self, 'انتخاب پوشهٔ خروجی', self.folder.text() or str(Path.home()))
@@ -200,7 +250,7 @@ class ToolPage(QWidget):
     def reset_folder(self):
         self.custom_folder = ''
         self.window.settings.remove('converter_folder')
-        self.folder.setText(str(self.source.parent) if self.source else '')
+        self.update_auto_folder()
 
     def toggle_log(self):
         show = self.log.isHidden(); self.log.setVisible(show)
@@ -215,15 +265,17 @@ class ToolPage(QWidget):
             return
         folder = self.folder.text().strip()
         if not update:
-            if self.kind == 'convert' and (not self.source or not self.source.is_file()):
+            if self.kind == 'convert' and not self.sources:
                 QMessageBox.information(self, 'فایل ورودی', 'ابتدا یک فایل انتخاب کنید.'); return
             if self.kind == 'download' and not validate_url(self.url.text()):
                 QMessageBox.information(self, 'لینک ویدیو', 'یک لینک معتبر با http یا https وارد کنید.'); return
-            if not folder or not Path(folder).is_dir():
+            if (self.kind != 'convert' or self.custom_folder) and (not folder or not Path(folder).is_dir()):
                 QMessageBox.information(self, 'پوشهٔ خروجی', 'یک پوشهٔ موجود برای ذخیره انتخاب کنید.'); return
         options = dict(folder=folder)
         if self.kind == 'convert':
-            options.update(source=str(self.source), format=self.format.currentText())
+            options.update(sources=[str(p) for p in self.sources], folder=self.custom_folder, format=self.format.currentText())
+            self.batch_results = None; self.batch_errors.clear(); self.batch_errors.hide()
+            for i,path in enumerate(self.sources):self.file_list.item(i).setText(path.name+' — در صف')
         else:
             options.update(url=self.url.text().strip(), quality=self.format.currentData())
             self.log.clear()
@@ -234,6 +286,9 @@ class ToolPage(QWidget):
         task = Task('update' if update else self.kind, options, self)
         self.task = task
         task.progress.connect(self.progress)
+        if self.kind == 'convert':
+            task.batch_item.connect(self.batch_item_changed)
+            task.batch_completed.connect(self.batch_complete)
         if self.kind == 'download':
             task.log.connect(self.log.appendPlainText)
         task.succeeded.connect(self.success)
@@ -262,6 +317,34 @@ class ToolPage(QWidget):
         self.output_name.setToolTip(str(self.output or ''))
         if value:
             self.window.record(self.kind, value)
+
+    def batch_item_changed(self, index, state, detail):
+        captions = {'working':'در حال تبدیل…', 'done':'تبدیل شد', 'failed':'خطا', 'cancelled':'لغو شد'}
+        item = self.file_list.item(index)
+        item.setText(self.sources[index].name + ' — ' + captions[state])
+        item.setToolTip(str(self.sources[index]) + ('\n'+detail if detail else ''))
+        if state == 'working': self.file_list.scrollToItem(item)
+
+    def batch_complete(self, summary):
+        self.batch_results = summary
+        outputs = [Path(row['output']) for row in summary['results'] if row['output']]
+        errors = [row for row in summary['results'] if row['error']]
+        self.output = outputs[-1] if outputs else None
+        for output in outputs[-3:]: self.window.record(self.kind, str(output))
+        status = f"{len(outputs)} از {summary['total']} فایل تبدیل شد"
+        if errors: status += f" • {len(errors)} خطا"
+        if summary['cancelled']:
+            for i in range(len(summary['results']),summary['total']):
+                self.file_list.item(i).setText(self.sources[i].name+' — انجام نشد')
+            status += f" • لغو شد؛ {summary['remaining']} فایل انجام نشد"
+            self.status.setText(status)
+        else: self.progress(100, status)
+        self.output_name.setText(self.output.name if self.output else 'فایل آماده‌ای وجود ندارد.')
+        self.output_name.setToolTip(str(self.output or ''))
+        self.refresh_output_actions()
+        if errors:
+            self.batch_errors.setPlainText('\n\n'.join(row['source']+'\n'+row['error'] for row in errors[:100]))
+            self.batch_errors.show()
 
     def failure(self, text):
         self.status.setText('عملیات انجام نشد؛ جزئیات خطا را بررسی کنید.')
@@ -350,6 +433,9 @@ def tool_styles(theme):
         QComboBox QAbstractItemView { background: %(card)s; border: 1px solid %(border)s; border-radius: 10px; selection-background-color: %(accent)s; selection-color: white; padding: 8px; }
         QProgressBar { background: %(border)s; border: none; border-radius: 3px; }
         QProgressBar::chunk { background: %(accent)s; border-radius: 3px; }
+        QListWidget { background: %(input)s; border: 1px solid %(border)s; border-radius: 10px; padding: 6px; }
+        QListWidget::item { padding: 6px; border-radius: 6px; }
+        QListWidget::item:selected { background: %(hover)s; color: %(text)s; }
         QPlainTextEdit { background: %(input)s; border: 1px solid %(border)s; border-radius: 12px; padding: 12px; font-family: Consolas, monospace; font-size: 11px; }
         QScrollBar:vertical { background: transparent; width: 8px; }
         QScrollBar::handle:vertical { background: %(border)s; border-radius: 4px; min-height: 30px; }

@@ -52,6 +52,8 @@ class Task(QThread):
     progress = Signal(object, str)
     log = Signal(str)
     succeeded = Signal(str)
+    batch_item = Signal(int, str, str)
+    batch_completed = Signal(object)
     failed = Signal(str)
     cancelled = Signal()
 
@@ -92,6 +94,9 @@ class Task(QThread):
             if self.kind != 'update':
                 self.ensure_tools()
             self.check()
+            if self.kind == 'convert' and 'sources' in self.options:
+                self.run_batch()
+                return
             if self.kind == 'convert':
                 self.conversion = Conversion()
                 self.check()
@@ -111,6 +116,35 @@ class Task(QThread):
                 self.cancelled.emit()
             else:
                 self.failed.emit(str(exc))
+
+    def run_batch(self):
+        sources = self.options['sources']
+        total = len(sources)
+        results = []
+        stopped = False
+        for index, source in enumerate(sources):
+            try:
+                self.check()
+                self.batch_item.emit(index, 'working', '')
+                self.conversion = Conversion()
+                self.check()
+                output = self.conversion.run(source,
+                    self.options['folder'] or str(Path(source).parent), self.options['format'],
+                    lambda percent, i=index, name=Path(source).name: self.progress.emit(
+                        (i + percent/100)*100/total, f'{i+1} / {total} • {name}'))
+                results.append(dict(source=source, output=str(output), error=''))
+                self.batch_item.emit(index, 'done', str(output))
+            except Cancelled:
+                self.batch_item.emit(index, 'cancelled', '')
+                stopped = True
+                break
+            except Exception as exc:
+                results.append(dict(source=source, output='', error=str(exc)))
+                self.batch_item.emit(index, 'failed', str(exc))
+                self.progress.emit((index+1)*100/total, f'{index+1} / {total} • خطا در {Path(source).name}')
+        self.conversion = None
+        self.batch_completed.emit(dict(results=results, total=total, cancelled=stopped,
+                                       remaining=total-len(results)))
 
     def download(self):
         if os.name != 'nt':

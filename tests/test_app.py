@@ -171,7 +171,7 @@ class AppTests(unittest.TestCase):
         task=InstallTask();self.assertTrue(task.cancel())
         task=InstallTask();task.installing=True;self.assertFalse(task.cancel())
 
-    def test_drop_paths_and_reject_multiple_or_disabled(self):
+    def test_drop_multiple_deduplicates_and_rejects_disabled_or_remote(self):
         source = self.folder/'فایل فارسی with spaces.txt'; source.write_text('test')
         page = self.w.open_tool('converter').page
         pick = page.pick
@@ -179,9 +179,13 @@ class AppTests(unittest.TestCase):
             data = QMimeData(); data.setUrls([QUrl.fromLocalFile(str(x)) for x in paths])
             e = QDropEvent(QPointF(10,10), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
             pick.dropEvent(e)
-        drop([source, source]); self.assertIsNone(page.source)
+        drop([source, source]); self.assertEqual(page.sources, [source])
         drop([source]); self.assertEqual(page.source, source)
         second = self.folder/'second.txt'; second.write_text('x')
+        drop([source,second]); self.assertEqual(page.sources,[source,second])
+        data=QMimeData();data.setUrls([QUrl.fromLocalFile(str(source)),QUrl('https://example.com/a.heic')])
+        event=QDropEvent(QPointF(10,10),Qt.DropAction.CopyAction,data,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+        pick.dropEvent(event);self.assertEqual(page.sources,[source,second])
         pick.setEnabled(False); drop([second]); self.assertEqual(page.source, source)
         self.assertEqual(page.folder.text(), str(source.parent))
 
@@ -251,6 +255,74 @@ class AppTests(unittest.TestCase):
         before = page.open_button.icon().pixmap(24,24).toImage()
         self.w.toggle_theme()
         self.assertNotEqual(before, page.open_button.icon().pixmap(24,24).toImage())
+
+    def test_real_heic_batch_continues_after_error_without_overwrite(self):
+        import hashlib
+        import pillow_heif
+        from PIL import Image
+        page=self.w.open_tool('converter').page
+        a=self.folder/'first';b=self.folder/'second';a.mkdir();b.mkdir()
+        first=a/'photo.heic';last=b/'photo.heic';bad=a/'bad.heic'
+        for path,color in ((first,'red'),(last,'blue')):
+            pillow_heif.from_pillow(Image.new('RGB',(64,48),color)).save(path,quality=95)
+        bad.write_bytes(b'invalid HEIC')
+        originals={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in (first,last,bad)}
+        page.set_sources([str(first),str(bad),str(first)])
+        self.assertEqual(len(page.sources),2)
+        with patch('app.QFileDialog.getOpenFileNames',return_value=([str(last)],'')):
+            QTest.mouseClick(page.add_files,Qt.MouseButton.LeftButton)
+        self.assertEqual(len(page.sources),3)
+        self.assertEqual(page.format.currentText(),'JPG')
+        output=self.folder/'output';output.mkdir()
+        existing=output/'photo_converted.jpg';existing.write_bytes(b'keep existing')
+        with patch('app.QFileDialog.getExistingDirectory',return_value=str(output)):page.choose_folder()
+        page.start();self.assertTrue(page.is_busy())
+        self.assertFalse(page.add_files.isEnabled())
+        self.wait_until(lambda:not page.is_busy())
+        self.assertEqual(len(page.batch_results['results']),3)
+        self.assertEqual(sum(bool(r['output']) for r in page.batch_results['results']),2)
+        self.assertEqual(sum(bool(r['error']) for r in page.batch_results['results']),1)
+        self.assertIn('2 از 3',page.status.text());self.assertTrue(page.batch_errors.isVisible())
+        self.assertTrue(page.open_file_button.isEnabled())
+        self.assertEqual(existing.read_bytes(),b'keep existing')
+        outputs=[Path(r['output']) for r in page.batch_results['results'] if r['output']]
+        self.assertEqual(len(set(outputs)),2)
+        for path in outputs:
+            with Image.open(path) as image:self.assertEqual(image.size,(64,48))
+        for path,sha in originals.items():self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),sha)
+        page.reset_folder();self.assertEqual(page.folder.text(),'')
+        self.assertEqual(page.custom_folder,'')
+        page.start();self.wait_until(lambda:not page.is_busy())
+        self.assertEqual([Path(r['output']).parent for r in page.batch_results['results'] if r['output']],[a,b])
+        with patch('app.QFileDialog.getOpenFileNames',return_value=([str(first),str(last)],'')) as browse:
+            page.pick.browse();browse.assert_called_once()
+        self.assertEqual(page.sources,[first,last])
+        QTest.mouseClick(page.clear_files,Qt.MouseButton.LeftButton)
+        self.assertEqual(page.sources,[])
+
+    def test_batch_cancel_preserves_completed_files_and_stops_queue(self):
+        from engine import Conversion,Cancelled
+        source=self.folder/'source.png'
+        from PIL import Image
+        Image.new('RGB',(32,32),'red').save(source)
+        task=Task('convert',dict(sources=[str(source)]*3,folder=str(self.folder),format='JPG'))
+        real_run=Conversion.run
+        outputs=[];reports=[]
+        def run_then_cancel(conversion,*args,**kwargs):
+            output=real_run(conversion,*args,**kwargs);outputs.append(output);task.cancel();return output
+        task.batch_completed.connect(reports.append)
+        with patch.object(Conversion,'run',run_then_cancel):task.run_batch()
+        self.assertTrue(reports[0]['cancelled'])
+        self.assertEqual(len(reports[0]['results']),1)
+        self.assertEqual(reports[0]['remaining'],2)
+        self.assertTrue(outputs[0].is_file())
+        self.assertFalse(list(self.folder.glob('.minimalconvert-*')))
+        # A cancellation during the active file must not start later files.
+        task=Task('convert',dict(sources=[str(source)]*3,folder=str(self.folder),format='JPG'))
+        reports=[];task.batch_completed.connect(reports.append)
+        with patch.object(Conversion,'run',side_effect=Cancelled()) as active:
+            task.run_batch();self.assertEqual(active.call_count,1)
+        self.assertTrue(reports[0]['cancelled']);self.assertEqual(reports[0]['remaining'],3)
 
     def test_worker_failure_and_cancel_signals(self):
         task = Task('convert', dict(source='missing-file', folder=str(self.folder), format='MP4'))

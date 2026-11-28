@@ -55,3 +55,8 @@ These first Mac builds are ad-hoc signed, not Apple Developer signed/notarized. 
 Mac Settings can check for the correct architecture's update, download and verify its SHA-256, then open the DMG. Quit the app and replace it in Applications with Finder; app-bundle replacement is not automatic yet. Windows EXE updating and Python per-file updating retain their existing behavior.
 
 To build on a Mac: install native `ffmpeg` and `deno` using Homebrew, install requirements-build.txt in a virtual environment, then run `python build_macos.py`. GitHub Actions builds both architectures and tests relocated app startup with Homebrew removed from PATH, bundled tools, real media conversion, native MP4/MP3 downloads against a local HTTP server, signatures and DMG integrity. Live YouTube access is not used as a CI dependency.
+
+
+## Batch conversion (0.4.5)
+
+Easy Converter accepts multiple files from the native picker (Ctrl/Shift selection) or drag and drop. Use Add Files to extend the queue or Clear List to start over. HEIC-only input defaults to JPG. Files are processed in order with per-file results and total progress. A damaged file does not stop later files. Cancel stops the current operation and remaining queue while keeping completed outputs. Choose one output folder or use each input file’s own folder; existing files are never overwritten.

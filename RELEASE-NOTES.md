@@ -1,12 +1,9 @@
-Handy Tools App v0.4.4 — macOS edition
+Handy Tools App v0.4.5 — batch conversion
 
-- Native macOS 15+ app/DMG builds for Apple Silicon arm64 and Intel x86_64, alongside Windows x64.
-- Bundle native FFmpeg, FFprobe, Deno, yt-dlp and its JS challenge provider; no Python/Homebrew installation needed by Mac users.
-- Add an isolated native downloader on macOS with MP3 or H.264/yuv420p + AAC MP4 output verification, original-file preservation, progress and process-tree cancellation. Windows keeps its existing downloader engine.
-- Detect bundled media tools and use macOS app-data paths; display MAC in the launcher footer.
-- Mac Settings selects the correct architecture's release, verifies the DMG size/SHA-256 and opens the installer. Drag the new app to Applications; automatic Mac app replacement is not implemented.
-- macOS CI validates each relocated app with a clean PATH, bundled binaries, real FFmpeg conversion, native MP4 and MP3 downloads from a local test server, ad-hoc signatures and DMG integrity.
+- Select multiple files with Ctrl/Shift in the file picker, or drag and drop many files into Easy Converter.
+- Add more files to the selection, remove duplicate paths, and clear the selection. HEIC/HEIF-only selections default to JPG while preserving an existing image-format choice.
+- Convert files sequentially with overall progress, current-file status and a per-file result list, without loading all photos into memory at once.
+- Continue with the remaining files if an individual file is damaged. Report successes and errors together; retain completed files when cancelling the queue.
+- Save all results in a chosen output folder, or beside each original file even when inputs come from different folders. Existing outputs are never overwritten.
 
-Install: choose macOS-arm64 for M1 and newer, or macOS-x86_64 for Intel. Open the DMG and drag HandyToolsApp to Applications. These builds are ad-hoc signed and are not Apple notarized. If first launch is blocked, review the download source and use System Settings → Privacy & Security → Open Anyway for this app. macOS 15 or later is required.
-
-Windows: update through Settings as before. Analytics/installation tracking has not been added.
+Windows EXE: Settings → Check for updates → Download → Install and restart. Mac: download the matching DMG or use Settings, then replace the app in Applications. The Python source edition retains incremental file updates.
